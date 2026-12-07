@@ -359,7 +359,11 @@ export class SIPCore {
             }
         });
         this.wssUrl = await this.fetchWSSUrl();
-        if (await this.createHassioSession()) {
+        // A direct WSS endpoint does not use Supervisor ingress.  Avoid
+        // requesting an ingress session in that case: non-admin kiosk users
+        // are rightly denied the Supervisor API, and that denial used to
+        // prevent the SIP user agent from starting at all.
+        if (!this.config.custom_wss_url && (await this.createHassioSession())) {
             this.startIngressKeepAlive();
         }
         await this.setupAudio();
