@@ -154,7 +154,7 @@ class AsteriskIngressView(HomeAssistantView):
             ingress_entry = addon_info.ingress_entry
             if not ingress_entry:
                 raise ValueError("Ingress entry not found for Asterisk add-on")
-            return self.json({"ingress_entry": ingress_entry})
+            return self.json({"ingress_entry": ingress_entry, "slug": ASTERISK_ADDON_SLUG})
         except Exception as err:
             logger.error(f"Error fetching Asterisk add-on info: {err}")
             return self.json({"error": "Failed to fetch add-on info"}, status_code=500)
