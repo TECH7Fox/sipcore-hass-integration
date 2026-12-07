@@ -98,6 +98,8 @@ export class SIPCore {
     private iceCandidateTimeout: ReturnType<typeof setTimeout> | null = null;
     private visibilityRecoveryTimeout: ReturnType<typeof setTimeout> | null = null;
     private ingressSession: string | null = null;
+    /** Slug of the Asterisk add-on, used for the per-add-on ingress commands (HA 2026.12+) */
+    private asteriskSlug: string | null = null;
     private ingressKeepAliveHandle: ReturnType<typeof setInterval> | null = null;
 
     public remoteAudioStream: MediaStream | null = null;
@@ -173,6 +175,7 @@ export class SIPCore {
             });
             if (resp.ok) {
                 const data = await resp.json();
+                this.asteriskSlug = data.slug ?? null;
                 const wssProtocol = window.location.protocol == "https:" ? "wss" : "ws";
                 console.debug("Ingress entry fetched:", data.ingress_entry);
                 return `${wssProtocol}://${window.location.host}${data.ingress_entry}/ws`;
@@ -667,11 +670,12 @@ export class SIPCore {
      */
     async createHassioSession(): Promise<string | null> {
         try {
-            const resp: { session: string } = await this.hass.callWS({
-                type: "supervisor/api",
-                endpoint: "/ingress/session",
-                method: "post",
-            });
+            const resp: { session: string } = await this.callIngressWS(
+                this.asteriskSlug !== null
+                    ? { type: "supervisor/ingress/session", slug: this.asteriskSlug }
+                    : null,
+                { type: "supervisor/api", endpoint: "/ingress/session", method: "post" },
+            );
             return this.setIngressCookie(resp.session);
         } catch (error) {
             if ((error as any)?.code === "unknown_command") {
@@ -700,13 +704,28 @@ export class SIPCore {
     }
 
     private async validateHassioSession(session: string) {
-        await this.hass.callWS({
-            type: "supervisor/api",
-            endpoint: "/ingress/validate_session",
-            method: "post",
-            data: { session },
-        });
+        await this.callIngressWS(
+            { type: "supervisor/ingress/validate_session", session },
+            { type: "supervisor/api", endpoint: "/ingress/validate_session", method: "post", data: { session } },
+        );
         this.setIngressCookie(session);
+    }
+
+    /**
+     * Home Assistant 2026.12 made the generic `supervisor/api` command admin-only and added
+     * dedicated `supervisor/ingress/*` commands that non-admin users may call for add-ons whose
+     * ingress panel is visible to them. Use those first and only fall back to `supervisor/api`
+     * on older Home Assistant versions that do not know the new commands.
+     */
+    private async callIngressWS<T = any>(message: Record<string, any> | null, legacyMessage: Record<string, any>): Promise<T> {
+        if (message !== null) {
+            try {
+                return await this.hass.callWS(message);
+            } catch (error) {
+                if ((error as any)?.code !== "unknown_command") throw error;
+            }
+        }
+        return this.hass.callWS(legacyMessage);
     }
 
     // The Supervisor drops a session after 15 minutes without validation

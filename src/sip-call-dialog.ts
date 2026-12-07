@@ -360,6 +360,24 @@ class SIPCallDialog extends LitElement {
         return `${url}${separator}src=${encodeURIComponent(streamName)}&mode=${encodeURIComponent(mode)}&width=100%`;
     }
 
+    /**
+     * Returns the ingress info of an add-on. Home Assistant 2026.12 made `supervisor/api` admin-only
+     * and added `supervisor/ingress/info`, which non-admin users may call for add-ons whose ingress
+     * panel is visible to them. Falls back to `supervisor/api` on older Home Assistant versions.
+     */
+    private async fetchAddonIngressInfo(slug: string): Promise<any> {
+        try {
+            return await this.hass!.callWS({ type: "supervisor/ingress/info", slug });
+        } catch (err) {
+            if ((err as any)?.code !== "unknown_command") throw err;
+        }
+        return this.hass!.callWS({
+            type: "supervisor/api",
+            endpoint: `/addons/${slug}/info`,
+            method: "get",
+        });
+    }
+
     private async ensureGo2RTCIngressFrameUrl(extension?: Extension) {
         const streamName = extension?.stream_name || extension?.go2rtc_stream || "";
         if (!this.hass || !streamName || !extension?.go2rtc_ingress) return;
@@ -384,17 +402,15 @@ class SIPCallDialog extends LitElement {
 
                 if (configuredSlug) {
                     try {
-                        addonInfo = await this.hass.callWS({
-                            type: "supervisor/api",
-                            endpoint: `/addons/${configuredSlug}/info`,
-                            method: "get",
-                        });
+                        addonInfo = await this.fetchAddonIngressInfo(configuredSlug);
                     } catch (err) {
                         console.warn(`SIP-Core go2rtc add-on slug ${configuredSlug} failed, trying auto-discovery`, err);
                     }
                 }
 
                 if (!addonInfo) {
+                    // Listing all add-ons still requires `supervisor/api`, which is admin-only since
+                    // Home Assistant 2026.12. Non-admin users need go2rtc_addon_slug or go2rtc_url.
                     const addonsResult = await this.hass.callWS({
                         type: "supervisor/api",
                         endpoint: "/addons",
@@ -409,11 +425,7 @@ class SIPCallDialog extends LitElement {
                     });
 
                     if (go2rtcAddon?.slug) {
-                        addonInfo = await this.hass.callWS({
-                            type: "supervisor/api",
-                            endpoint: `/addons/${go2rtcAddon.slug}/info`,
-                            method: "get",
-                        });
+                        addonInfo = await this.fetchAddonIngressInfo(go2rtcAddon.slug);
                     }
                 }
 
