@@ -4,8 +4,8 @@ from pathlib import Path
 from homeassistant.core import HomeAssistant
 from homeassistant.components.http import StaticPathConfig
 from aiohttp.web import Request, Response
-from homeassistant.components.hassio.const import DOMAIN as HASSIO_DOMAIN
-from homeassistant.components.hassio.handler import HassIO, get_supervisor_client
+from homeassistant.components.hassio.handler import get_supervisor_client
+from homeassistant.helpers.hassio import is_hassio
 from homeassistant.helpers.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.redact import async_redact_data
@@ -144,8 +144,7 @@ class AsteriskIngressView(HomeAssistantView):
 
     async def get(self, request: Request) -> Response:
         hass: HomeAssistant = request.app["hass"]
-        hassio: HassIO | None = hass.data.get(HASSIO_DOMAIN)
-        if not hassio:
+        if not is_hassio(hass):
             return self.json({"error": "supervisor not available"}, status_code=503)
 
         supervisor_client = get_supervisor_client(hass)
