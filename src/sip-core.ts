@@ -86,7 +86,6 @@ export class SIPCore {
     public RTCSession: RTCSession | null = null;
 
     public version: string = version;
-    public hass: any;
     public user!: User;
     public config!: SIPCoreConfig;
 
@@ -98,6 +97,10 @@ export class SIPCore {
     private wssUrl!: string;
     private iceCandidateTimeout: ReturnType<typeof setTimeout> | null = null;
     private visibilityRecoveryTimeout: ReturnType<typeof setTimeout> | null = null;
+    private ingressSession: string | null = null;
+    /** Slug of the Asterisk add-on, used for the per-add-on ingress commands (HA 2026.12+) */
+    private asteriskSlug: string | null = null;
+    private ingressKeepAliveHandle: ReturnType<typeof setInterval> | null = null;
 
     public remoteAudioStream: MediaStream | null = null;
     public remoteVideoStream: MediaStream | null = null;
@@ -105,13 +108,40 @@ export class SIPCore {
     public incomingAudio: HTMLAudioElement | null = null;
     public outgoingAudio: HTMLAudioElement | null = null;
 
+    private _hass: any;
+
+    /**
+     * The live `hass` object.
+     *
+     * `home-assistant` receives a brand new `hass` object on every state
+     * update, but this singleton lives outside the element tree - it is
+     * instantiated by a frontend module, so Home Assistant never hands it a
+     * fresh one. The snapshot taken in the constructor therefore ages: its
+     * `states` keep the `camera_proxy` token that was current at page load
+     * (it rotates every 5 minutes, so the call popup ends up embedding a
+     * token that no longer validates and the camera image 403s), and its
+     * `auth.data` is only refreshed when something asks for it.
+     *
+     * Look the live object up on each access instead of caching it. The
+     * setter is kept so that the property stays assignable for anything that
+     * already writes to it.
+     */
+    get hass(): any {
+        const homeAssistant = document.querySelector("home-assistant") as any;
+        return homeAssistant?.hass ?? this._hass;
+    }
+
+    set hass(hass: any) {
+        this._hass = hass;
+    }
+
     constructor() {
         // Get hass instance
         const homeAssistant = document.querySelector("home-assistant");
         if (!homeAssistant) {
             throw new Error("Home Assistant element not found");
         }
-        this.hass = (homeAssistant as any).hass;
+        this._hass = (homeAssistant as any).hass;
 
         // Bind event handlers
         this.handleRemoteTrackEvent = this.handleRemoteTrackEvent.bind(this);
@@ -139,16 +169,13 @@ export class SIPCore {
         }
 
         // async fetch ingress entry
-        const token = this.hass.auth.data.access_token;
         try {
-            const resp = await fetch("/api/sip-core/asterisk-ingress", {
+            const resp = await this.hass.fetchWithAuth("/api/sip-core/asterisk-ingress", {
                 method: "GET",
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                },
             });
             if (resp.ok) {
                 const data = await resp.json();
+                this.asteriskSlug = data.slug ?? null;
                 const wssProtocol = window.location.protocol == "https:" ? "wss" : "ws";
                 console.debug("Ingress entry fetched:", data.ingress_entry);
                 return `${wssProtocol}://${window.location.host}${data.ingress_entry}/ws`;
@@ -288,12 +315,16 @@ export class SIPCore {
             if (this.visibilityRecoveryTimeout != null) {
                 clearTimeout(this.visibilityRecoveryTimeout);
             }
-            this.visibilityRecoveryTimeout = setTimeout(() => {
+            this.visibilityRecoveryTimeout = setTimeout(async () => {
                 this.visibilityRecoveryTimeout = null;
                 if (document.visibilityState !== "visible") return;
                 if (this.registered) return;
                 if (this.callState !== CALLSTATE.IDLE) return; // never interrupt an active call
                 console.warn("SIP Core: still unregistered after becoming visible again, reconnecting...");
+                // Refresh the ingress session first because it expires while the tab is suspended
+                await this.ensureHassioSession().catch((error) => {
+                    console.error("SIP Core: failed to refresh ingress session:", error);
+                });
                 this.ua.stop();
                 this.ua = this.setupUA();
                 this.ua.start();
@@ -331,7 +362,13 @@ export class SIPCore {
             }
         });
         this.wssUrl = await this.fetchWSSUrl();
-        await this.createHassioSession();
+        // A direct WSS endpoint does not use Supervisor ingress.  Avoid
+        // requesting an ingress session in that case: non-admin kiosk users
+        // are rightly denied the Supervisor API, and that denial used to
+        // prevent the SIP user agent from starting at all.
+        if (!this.config.custom_wss_url && (await this.createHassioSession())) {
+            this.startIngressKeepAlive();
+        }
         await this.setupAudio();
         await this.setupUser();
 
@@ -374,12 +411,8 @@ export class SIPCore {
     }
 
     private async fetchConfig(hass: any): Promise<SIPCoreConfig> {
-        const token = hass.auth.data.access_token;
-        const resp = await fetch("/api/sip-core/config?t=" + Date.now(), {
+        const resp = await hass.fetchWithAuth("/api/sip-core/config?t=" + Date.now(), {
             method: "GET",
-            headers: {
-                Authorization: `Bearer ${token}`,
-            },
         });
         if (resp.ok) {
             const config: SIPCoreConfig = await resp.json();
@@ -631,35 +664,84 @@ export class SIPCore {
         document.cookie = `ingress_session=${session};path=/api/hassio_ingress/;SameSite=Strict${
             location.protocol === "https:" ? ";Secure" : ""
         }`;
+        this.ingressSession = session;
         return session;
     }
 
-    private async createHassioSession(): Promise<void> {
+    /**
+     * Creates a new Supervisor ingress session and stores it in the ingress cookie.
+     * Returns null when no Supervisor is available.
+     */
+    async createHassioSession(): Promise<string | null> {
         try {
-            const resp: { session: string } = await this.hass.callWS({
-                type: "supervisor/api",
-                endpoint: "/ingress/session",
-                method: "post",
-            });
-            this.setIngressCookie(resp.session);
+            const resp: { session: string } = await this.callIngressWS(
+                this.asteriskSlug !== null
+                    ? { type: "supervisor/ingress/session", slug: this.asteriskSlug }
+                    : null,
+                { type: "supervisor/api", endpoint: "/ingress/session", method: "post" },
+            );
+            return this.setIngressCookie(resp.session);
         } catch (error) {
             if ((error as any)?.code === "unknown_command") {
                 console.info("Home Assistant Supervisor API not available. Assuming not running on Home Assistant OS.");
-            } else {
-                console.error("Error creating Hass.io session:", error);
-                throw error;
+                return null;
             }
+            console.error("Error creating Hass.io session:", error);
+            throw error;
         }
     }
 
+    /**
+     * Extends the current Supervisor ingress session, creating a new one when it expired.
+     * Returns null when no Supervisor is available.
+     */
+    async ensureHassioSession(): Promise<string | null> {
+        if (this.ingressSession !== null) {
+            try {
+                await this.validateHassioSession(this.ingressSession);
+                return this.ingressSession;
+            } catch (error) {
+                console.warn("SIP Core: ingress session is no longer valid, creating a new one", error);
+            }
+        }
+        return this.createHassioSession();
+    }
+
     private async validateHassioSession(session: string) {
-        await this.hass.callWS({
-            type: "supervisor/api",
-            endpoint: "/ingress/validate_session",
-            method: "post",
-            data: { session },
-        });
+        await this.callIngressWS(
+            { type: "supervisor/ingress/validate_session", session },
+            { type: "supervisor/api", endpoint: "/ingress/validate_session", method: "post", data: { session } },
+        );
         this.setIngressCookie(session);
+    }
+
+    /**
+     * Home Assistant 2026.12 made the generic `supervisor/api` command admin-only and added
+     * dedicated `supervisor/ingress/*` commands that non-admin users may call for add-ons whose
+     * ingress panel is visible to them. Use those first and only fall back to `supervisor/api`
+     * on older Home Assistant versions that do not know the new commands.
+     */
+    private async callIngressWS<T = any>(message: Record<string, any> | null, legacyMessage: Record<string, any>): Promise<T> {
+        if (message !== null) {
+            try {
+                return await this.hass.callWS(message);
+            } catch (error) {
+                if ((error as any)?.code !== "unknown_command") throw error;
+            }
+        }
+        return this.hass.callWS(legacyMessage);
+    }
+
+    // The Supervisor drops a session after 15 minutes without validation
+    private startIngressKeepAlive() {
+        if (this.ingressKeepAliveHandle != null) {
+            clearInterval(this.ingressKeepAliveHandle);
+        }
+        this.ingressKeepAliveHandle = setInterval(() => {
+            this.ensureHassioSession().catch((error) => {
+                console.error("SIP Core: failed to keep ingress session alive:", error);
+            });
+        }, 60000);
     }
 
     /** Returns a list of audio devices of the specified kind */

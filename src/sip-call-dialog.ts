@@ -15,6 +15,10 @@ interface Extension {
     go2rtc_ingress?: boolean | null;
     go2rtc_addon_slug?: string | null;
     live_provider?: string | null;
+    /** Hide go2rtc's player controls and status label (e.g. "RTC"). Default: false. Needs a same-origin player (go2rtc_ingress). */
+    go2rtc_hide_controls?: boolean | null;
+    /** Mute the go2rtc player, as call audio already comes via SIP. Default: false. Needs a same-origin player (go2rtc_ingress). */
+    go2rtc_muted?: boolean | null;
 }
 
 enum ButtonType {
@@ -35,9 +39,14 @@ interface PopupConfig {
     large: boolean | undefined;
     auto_open: boolean;
     hide_header_button?: boolean;
+    hide_dialog_header_buttons?: boolean;
 }
 
 const DEFAULT_AUDIO_DEVICE_ID = "__default__";
+
+// Id of the <style> tag injected into the go2rtc player frame to hide its
+// overlay (status/mode label, e.g. "RTC") and native video controls.
+const GO2RTC_DECLUTTER_STYLE_ID = "sipcore-go2rtc-declutter-style";
 
 @customElement("sip-call-dialog")
 class SIPCallDialog extends LitElement {
@@ -361,6 +370,24 @@ class SIPCallDialog extends LitElement {
         return `${url}${separator}src=${encodeURIComponent(streamName)}&mode=${encodeURIComponent(mode)}&width=100%`;
     }
 
+    /**
+     * Returns the ingress info of an add-on. Home Assistant 2026.12 made `supervisor/api` admin-only
+     * and added `supervisor/ingress/info`, which non-admin users may call for add-ons whose ingress
+     * panel is visible to them. Falls back to `supervisor/api` on older Home Assistant versions.
+     */
+    private async fetchAddonIngressInfo(slug: string): Promise<any> {
+        try {
+            return await this.hass!.callWS({ type: "supervisor/ingress/info", slug });
+        } catch (err) {
+            if ((err as any)?.code !== "unknown_command") throw err;
+        }
+        return this.hass!.callWS({
+            type: "supervisor/api",
+            endpoint: `/addons/${slug}/info`,
+            method: "get",
+        });
+    }
+
     private async ensureGo2RTCIngressFrameUrl(extension?: Extension) {
         const streamName = extension?.stream_name || extension?.go2rtc_stream || "";
         if (!this.hass || !streamName || !extension?.go2rtc_ingress) return;
@@ -374,18 +401,8 @@ class SIPCallDialog extends LitElement {
         this.go2rtcIngressFailed = false;
 
         try {
-            const sessionResult = await this.hass.callWS({
-                type: "supervisor/api",
-                endpoint: "/ingress/session",
-                method: "post",
-            });
-
-            const session = sessionResult?.session;
+            const session = await sipCore.ensureHassioSession();
             if (!session) throw new Error("Supervisor did not return an ingress session");
-
-            document.cookie =
-                `ingress_session=${session}; path=/; SameSite=Lax` +
-                (window.location.protocol === "https:" ? "; Secure" : "");
 
             let ingressUrl = extension?.go2rtc_stream_url || extension?.go2rtc_url || "";
 
@@ -395,17 +412,15 @@ class SIPCallDialog extends LitElement {
 
                 if (configuredSlug) {
                     try {
-                        addonInfo = await this.hass.callWS({
-                            type: "supervisor/api",
-                            endpoint: `/addons/${configuredSlug}/info`,
-                            method: "get",
-                        });
+                        addonInfo = await this.fetchAddonIngressInfo(configuredSlug);
                     } catch (err) {
                         console.warn(`SIP-Core go2rtc add-on slug ${configuredSlug} failed, trying auto-discovery`, err);
                     }
                 }
 
                 if (!addonInfo) {
+                    // Listing all add-ons still requires `supervisor/api`, which is admin-only since
+                    // Home Assistant 2026.12. Non-admin users need go2rtc_addon_slug or go2rtc_url.
                     const addonsResult = await this.hass.callWS({
                         type: "supervisor/api",
                         endpoint: "/addons",
@@ -420,11 +435,7 @@ class SIPCallDialog extends LitElement {
                     });
 
                     if (go2rtcAddon?.slug) {
-                        addonInfo = await this.hass.callWS({
-                            type: "supervisor/api",
-                            endpoint: `/addons/${go2rtcAddon.slug}/info`,
-                            method: "get",
-                        });
+                        addonInfo = await this.fetchAddonIngressInfo(go2rtcAddon.slug);
                     }
                 }
 
@@ -464,6 +475,45 @@ class SIPCallDialog extends LitElement {
         }
     }
 
+    /**
+     * Applies the per-extension `go2rtc_hide_controls` / `go2rtc_muted` overrides to
+     * the embedded go2rtc player: hides its "RTC"/"MSE"/... status overlay and native
+     * <video> controls when `go2rtc_hide_controls` is set to `true`, and mutes the
+     * video element when `go2rtc_muted` is set to `true`. Both are opt-in (the
+     * player is left as-is by default) and only work for same-origin frames
+     * (go2rtc_ingress); cross-origin frames are left untouched since the browser
+     * blocks DOM access to them.
+     */
+    private declutterGo2RTCFrame(event: Event, extension?: Extension) {
+        const hideControls = extension?.go2rtc_hide_controls === true;
+        const mute = extension?.go2rtc_muted === true;
+        if (!hideControls && !mute) return;
+
+        const iframe = event.target as HTMLIFrameElement;
+        let doc: Document | null;
+        try {
+            doc = iframe.contentDocument;
+        } catch (err) {
+            // Cross-origin frame (no go2rtc_ingress): browser blocks DOM access, nothing we can do.
+            return;
+        }
+        if (!doc) return;
+
+        if (hideControls && !doc.getElementById(GO2RTC_DECLUTTER_STYLE_ID)) {
+            const style = doc.createElement("style");
+            style.id = GO2RTC_DECLUTTER_STYLE_ID;
+            style.textContent = "video-stream .info { display: none !important; }";
+            doc.head?.appendChild(style);
+        }
+
+        doc.querySelectorAll("video").forEach((video) => {
+            const videoElement = video as HTMLVideoElement;
+            if (hideControls) videoElement.controls = false;
+            if (mute) videoElement.muted = true;
+        });
+    }
+
+    
     renderCameraStream(camera: string) {
         this.hass = sipCore.hass || this.hass;
 
@@ -495,6 +545,7 @@ class SIPCallDialog extends LitElement {
                         class="sip-camera-frame"
                         src=${this.go2rtcIngressFrameUrl}
                         allow="autoplay; fullscreen; microphone; camera"
+                        @load=${(e: Event) => this.declutterGo2RTCFrame(e, extension)}
                     ></iframe>
                 `;
             }
@@ -516,6 +567,7 @@ class SIPCallDialog extends LitElement {
                     class="sip-camera-frame"
                     src=${go2rtcFrameUrl}
                     allow="autoplay; fullscreen; microphone; camera"
+                    @load=${(e: Event) => this.declutterGo2RTCFrame(e, extension)}
                 ></iframe>
             `;
         }
@@ -659,55 +711,59 @@ class SIPCallDialog extends LitElement {
             this.closePopup
         } data-domain="camera" ?large=${this.config.large}>
                 <ha-dialog-header slot="header">
-                    <ha-icon-button
-                        data-dialog="close"
-                        slot="navigationIcon"
-                        label="${localize(this.hass, "close")}">
-                        <ha-icon .icon=${"mdi:close"}></ha-icon>
-                    </ha-icon-button>
+                    ${this.config.hide_dialog_header_buttons ? "" : html`
+                        <ha-icon-button
+                            data-dialog="close"
+                            slot="navigationIcon"
+                            label="${localize(this.hass, "close")}">
+                            <ha-icon .icon=${"mdi:close"}></ha-icon>
+                        </ha-icon-button>
+                    `}
                     <div slot="title" class="row">
                         <span>${statusText}</span>
                         <span style="color: gray;">${sipCore.callDuration}</span>
                     </div>
-                    <ha-icon-button
-                        dialogAction="settings"
-                        slot="actionItems"
-                        label="${localize(this.hass, "settings")}"
-                        @click="${async () => {
-                            this.configuratorOpen = false;
-                            await this.updateComplete;
-                            this.outputDevices = await sipCore.getAudioDevices(AUDIO_DEVICE_KIND.OUTPUT);
-                            this.inputDevices = await sipCore.getAudioDevices(AUDIO_DEVICE_KIND.INPUT);
-                            this.configuratorOpen = true;
-                            this.requestUpdate();
-                        }}">
-                        <ha-icon .icon=${"mdi:cog-outline"}></ha-icon>
-                    </ha-icon-button>
-                    <ha-dropdown
-                        slot="actionItems"
-                        placement="bottom-end"
-                        @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}"
-                    >
+                    ${this.config.hide_dialog_header_buttons ? "" : html`
                         <ha-icon-button
-                            slot="trigger"
-                            label="${localize(this.hass, "more")}">
-                            <ha-icon .icon=${"mdi:dots-vertical"}></ha-icon>
+                            dialogAction="settings"
+                            slot="actionItems"
+                            label="${localize(this.hass, "settings")}"
+                            @click="${async () => {
+                                this.configuratorOpen = false;
+                                await this.updateComplete;
+                                this.outputDevices = await sipCore.getAudioDevices(AUDIO_DEVICE_KIND.OUTPUT);
+                                this.inputDevices = await sipCore.getAudioDevices(AUDIO_DEVICE_KIND.INPUT);
+                                this.configuratorOpen = true;
+                                this.requestUpdate();
+                            }}">
+                            <ha-icon .icon=${"mdi:cog-outline"}></ha-icon>
                         </ha-icon-button>
-                        <ha-dropdown-item
-                            @click="${() => {
-                                window.open("https://tech7fox.github.io/sip-hass-docs", "_blank");
-                            }}">
-                            <ha-icon slot="icon" .icon=${"mdi:bookshelf"}></ha-icon>
-                            ${localize(this.hass, "documentation")}
-                        </ha-dropdown-item>
-                        <ha-dropdown-item
-                            @click="${() => {
-                                window.open("https://github.com/TECH7Fox/sipcore-hass-integration", "_blank");
-                            }}">
-                            <ha-icon slot="icon" .icon=${"mdi:github"}></ha-icon>
-                            Github
-                        </ha-dropdown-item>
-                    </ha-dropdown>
+                        <ha-dropdown
+                            slot="actionItems"
+                            placement="bottom-end"
+                            @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}"
+                        >
+                            <ha-icon-button
+                                slot="trigger"
+                                label="${localize(this.hass, "more")}">
+                                <ha-icon .icon=${"mdi:dots-vertical"}></ha-icon>
+                            </ha-icon-button>
+                            <ha-dropdown-item
+                                @click="${() => {
+                                    window.open("https://tech7fox.github.io/sip-hass-docs", "_blank");
+                                }}">
+                                <ha-icon slot="icon" .icon=${"mdi:bookshelf"}></ha-icon>
+                                ${localize(this.hass, "documentation")}
+                            </ha-dropdown-item>
+                            <ha-dropdown-item
+                                @click="${() => {
+                                    window.open("https://github.com/TECH7Fox/sipcore-hass-integration", "_blank");
+                                }}">
+                                <ha-icon slot="icon" .icon=${"mdi:github"}></ha-icon>
+                                Github
+                            </ha-dropdown-item>
+                        </ha-dropdown>
+                    `}
                 </ha-dialog-header>
                 <div tabindex="-1" dialogInitialFocus>
                     <div class="content">
