@@ -252,16 +252,19 @@ export class SIPCore {
             }
         }
 
+        const rtcOfferAnswerConstraints: RTCOfferOptions = {
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: this.config.sip_video,
+        };
+
         return {
             mediaConstraints: {
                 audio: true,
                 video: sendVideo,
             },
             mediaStream: micStream,
-            rtcConstraints: {
-                offerToReceiveAudio: true,
-                offerToReceiveVideo: this.config.sip_video,
-            },
+            rtcOfferConstraints: rtcOfferAnswerConstraints,
+            rtcAnswerConstraints: rtcOfferAnswerConstraints,
             pcConfig: this.config.ice_config,
         };
     }
