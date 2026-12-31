@@ -675,7 +675,10 @@ class SIPCallDialog extends LitElement {
                         <ha-icon-button
                             slot="navigationIcon"
                             label="${localize(this.hass, "back")}"
-                            data-dialog="close">
+                            @click="${(e: Event) => {
+                                e.stopPropagation();
+                                this.configuratorOpen = false;
+                            }}">
                             <ha-icon .icon=${"mdi:arrow-left"}></ha-icon>
                         </ha-icon-button>
                         <span slot="title" .title="${localize(this.hass, "call")}">${localize(this.hass, "sip_call_settings")}</span>
@@ -702,19 +705,19 @@ class SIPCallDialog extends LitElement {
                             @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}">
                         </ha-select>
                         <ha-settings-row>
-                            <span slot="heading">${localize(this.hass, "logged_in_as", { username: sipCore.user.ha_username })} <span style="color: gray;">(${sipCore.user.extension})</span></span>
+                            <span slot="headline">${localize(this.hass, "logged_in_as", { username: sipCore.user.ha_username })} <span style="color: gray;">(${sipCore.user.extension})</span></span>
                             <span slot="description">${localize(this.hass, "logged_in_as_description")}</span>
                         </ha-settings-row>
                         <ha-settings-row>
-                            <span slot="heading">${localize(this.hass, "is_status", { status: sipCore.registered ? localize(this.hass, "registered") : localize(this.hass, "not_registered") })} <span style="color: gray;">(${sipCore.registered ? "true" : "false"})</span></span>
+                            <span slot="headline">${localize(this.hass, "is_status", { status: sipCore.registered ? localize(this.hass, "registered") : localize(this.hass, "not_registered") })} <span style="color: gray;">(${sipCore.registered ? "true" : "false"})</span></span>
                             <span slot="description">${localize(this.hass, "registration_status_description")}</span>
                         </ha-settings-row>
                         <ha-settings-row>
-                            <span slot="heading">${localize(this.hass, "call_state_is", { state: sipCore.callState })}</span>
+                            <span slot="headline">${localize(this.hass, "call_state_is", { state: sipCore.callState })}</span>
                             <span slot="description">${localize(this.hass, "call_state_description")}</span>
                         </ha-settings-row>
                         <ha-settings-row>
-                            <span slot="heading">SIP-Core <span style="color: gray;">v${sipCore.version}</span></span>
+                            <span slot="headline">SIP-Core <span style="color: gray;">v${sipCore.version}</span></span>
                             <span slot="description">${localize(this.hass, "sip_core_description")}</span>
                         </ha-settings-row>
                     </div>
@@ -733,9 +736,12 @@ class SIPCallDialog extends LitElement {
                 <ha-dialog-header slot="header">
                     ${this.config.hide_dialog_header_buttons ? "" : html`
                         <ha-icon-button
-                            data-dialog="close"
                             slot="navigationIcon"
-                            label="${localize(this.hass, "close")}">
+                            label="${localize(this.hass, "close")}"
+                            @click="${(e: Event) => {
+                                e.stopPropagation();
+                                this.closePopup();
+                            }}">
                             <ha-icon .icon=${"mdi:close"}></ha-icon>
                         </ha-icon-button>
                     `}
