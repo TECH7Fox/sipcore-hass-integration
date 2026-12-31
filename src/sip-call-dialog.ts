@@ -139,11 +139,29 @@ class SIPCallDialog extends LitElement {
                 --mdc-dialog-min-width: 600px;
             }
 
-            ha-dialog[large] {
+            ha-dialog[large],
+            ha-dialog.large {
                 --dialog-content-padding: 0;
                 --mdc-dialog-min-width: 90vw;
                 --mdc-dialog-max-width: 90vw;
                 --mdc-dialog-max-height: 90vh;
+                --ha-dialog-width-full: 100vw;
+                --ha-dialog-min-height: 100dvh;
+                --ha-dialog-max-height: 100dvh;
+                --ha-dialog-border-radius: 0;
+            }
+
+            ha-dialog.large .call-body {
+                display: flex;
+                flex-direction: column;
+                height: 100%;
+                flex: 1;
+                min-height: 0;
+            }
+
+            ha-dialog.large .content {
+                flex: 1;
+                min-height: 0;
             }
 
             ha-camera-stream {
@@ -707,9 +725,15 @@ class SIPCallDialog extends LitElement {
                 </ha-dialog>
             ` : ``}
 
-            <ha-dialog ?open=${this.open} @closed=${
-            this.closePopup
-        } data-domain="camera" ?large=${this.config.large}>
+            <ha-dialog
+                class=${this.config.large ? "large" : ""}
+                ?open=${this.open}
+                @closed=${this.closePopup}
+                data-domain="camera"
+                ?large=${this.config.large}
+                width=${this.config.large ? "full" : "medium"}
+                ?flexcontent=${this.config.large}
+            >
                 <ha-dialog-header slot="header">
                     ${this.config.hide_dialog_header_buttons ? "" : html`
                         <ha-icon-button
@@ -765,7 +789,7 @@ class SIPCallDialog extends LitElement {
                         </ha-dropdown>
                     `}
                 </ha-dialog-header>
-                <div tabindex="-1" dialogInitialFocus>
+                <div tabindex="-1" dialogInitialFocus class="call-body">
                     <div class="content">
                         <div id="audioVisualizer" style="display: ${
                             sipCore.callState !== CALLSTATE.IDLE && !camera && sipCore.remoteVideoStream === null
