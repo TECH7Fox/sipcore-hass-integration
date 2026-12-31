@@ -48,6 +48,21 @@ export interface SIPCoreConfig {
     incomingRingtoneUrl: string;
     /** URL for outgoing call ringtone */
     outgoingRingtoneUrl: string;
+    /**
+     * How eagerly the browser should fetch the ringtones, mapped onto the
+     * `preload` attribute of the underlying audio elements.
+     *
+     * SIP Core loads on every Home Assistant page, so with the default
+     * `"auto"` both ringtones are downloaded on every page load whether or
+     * not a call happens. Set to `"none"` to defer the download until a
+     * ringtone actually plays — at the cost of a short delay before the
+     * first ring, since the file is then fetched on demand.
+     *
+     * Omit for the previous behaviour.
+     *
+     * @defaultValue "auto"
+     */
+    ringtone_preload?: "auto" | "metadata" | "none";
     /** Output configuration */
     out: String;
     auto_answer: boolean;
@@ -93,6 +108,9 @@ export class SIPCore {
     private heartBeatIntervalMs: number = 30000;
 
     private callTimerHandle: ReturnType<typeof setInterval> | null = null;
+
+    /** Whether the caller of the current incoming call offers video */
+    private incomingVideoOffered: boolean = false;
 
     private wssUrl!: string;
     private iceCandidateTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -188,7 +206,26 @@ export class SIPCore {
         }
     }
 
-    private async callOptions(): Promise<CallOptions> {
+    /**
+     * Returns whether the camera can be used.
+     *
+     * Requesting audio and video together fails completely when only the
+     * camera is missing, denied or in use, and that would end the call.
+     */
+    private async isCameraAvailable(): Promise<boolean> {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            stream.getTracks().forEach((track) => track.stop());
+            return true;
+        } catch (err) {
+            console.warn(`Camera not available, not sending video: ${err}`);
+            return false;
+        }
+    }
+
+    private async callOptions(videoOffered: boolean = true): Promise<CallOptions> {
+        const sendVideo = this.config.sip_video && videoOffered && (await this.isCameraAvailable());
+
         let micStream: MediaStream | undefined = undefined;
         if (this.AudioInputId !== null) {
             console.debug(`Using audio input device: ${this.AudioInputId}`);
@@ -197,7 +234,7 @@ export class SIPCore {
                     audio: {
                         deviceId: { exact: this.AudioInputId },
                     },
-                    video: this.config.sip_video,
+                    video: sendVideo,
                 });
             } catch (err) {
                 console.error(`Error getting audio input: ${err}`);
@@ -218,7 +255,7 @@ export class SIPCore {
         return {
             mediaConstraints: {
                 audio: true,
-                video: this.config.sip_video,
+                video: sendVideo,
             },
             mediaStream: micStream,
             rtcConstraints: {
@@ -278,8 +315,23 @@ export class SIPCore {
     }
 
     private async setupAudio() {
-        this.incomingAudio = new Audio(this.config.incomingRingtoneUrl);
-        this.outgoingAudio = new Audio(this.config.outgoingRingtoneUrl);
+        const ALLOWED_PRELOAD = ["auto", "metadata", "none"];
+        let preload = this.config.ringtone_preload ?? "auto";
+        if (!ALLOWED_PRELOAD.includes(preload)) {
+            console.warn(`Invalid ringtone_preload "${preload}", falling back to "auto". Expected one of: ${ALLOWED_PRELOAD.join(", ")}.`);
+            preload = "auto";
+        }
+
+        // preload must be set before src: assigning src queues the resource
+        // selection algorithm, and a later preload change would not be applied.
+        this.incomingAudio = new Audio();
+        this.incomingAudio.preload = preload;
+        this.incomingAudio.src = this.config.incomingRingtoneUrl;
+
+        this.outgoingAudio = new Audio();
+        this.outgoingAudio.preload = preload;
+        this.outgoingAudio.src = this.config.outgoingRingtoneUrl;
+
         this.incomingAudio.loop = true;
         this.outgoingAudio.loop = true;
 
@@ -465,7 +517,7 @@ export class SIPCore {
             console.warn("Not in incoming call state. Cannot answer.");
             return;
         }
-        this.RTCSession?.answer(await this.callOptions());
+        this.RTCSession?.answer(await this.callOptions(this.incomingVideoOffered));
         this.triggerUpdate();
     }
 
@@ -584,6 +636,7 @@ export class SIPCore {
             switch (e.session.direction) {
                 case "incoming":
                     console.info("Incoming call");
+                    this.incomingVideoOffered = /^m=video/m.test(e.request.body);
                     this.triggerUpdate();
                     this.playIncomingRingtone();
 
