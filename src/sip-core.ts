@@ -707,7 +707,7 @@ export class SIPCore {
             }
         }
 
-        if (e.track.kind === "video") {
+        if (e.track.kind === "video" && this.config.sip_video) {
             console.debug("Received remote video track");
             this.remoteVideoStream = stream;
         }
