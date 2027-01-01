@@ -66,6 +66,16 @@ export interface SIPCoreConfig {
     /** Output configuration */
     out: String;
     auto_answer: boolean;
+    /**
+     * When `true`, automatically answer incoming calls that include standard
+     * intercom/paging SIP headers (`Call-Info` with `answer-after=0`,
+     * `Alert-Info` with `auto-answer`/`intercom`, or RFC 5373
+     * `Answer-Mode: Auto`). Disabled by default so untrusted callers cannot
+     * force auto-answer unless explicitly opted in.
+     *
+     * @defaultValue false
+     */
+    auto_answer_headers?: boolean;
     popup_config: Object | null;
     popup_override_component: string | null;
     /**
@@ -653,7 +663,7 @@ export class SIPCore {
                         );
                     });
 
-                    if (this.config.auto_answer) {
+                    if (this.shouldAutoAnswer(e.request)) {
                         console.info("Auto answering call...");
                         this.answerCall();
                     }
@@ -673,6 +683,34 @@ export class SIPCore {
             }
         });
         return ua;
+    }
+
+    private shouldAutoAnswer(request?: RTCSessionEvent["request"]): boolean {
+        if (this.config.auto_answer) {
+            return true;
+        }
+        if (!this.config.auto_answer_headers || !request) {
+            return false;
+        }
+
+        const callInfoMatch = request
+            .getHeaders("Call-Info")
+            .some((value) => /(?:^|[;,\s])answer-after\s*=\s*0(?=[;,\s]|$)/i.test(value));
+        if (callInfoMatch) {
+            return true;
+        }
+
+        const alertInfoMatch = request
+            .getHeaders("Alert-Info")
+            .some((value) => /auto[-_\s]?answer|intercom|(?:^|[;,\s])answer-after\s*=\s*0(?=[;,\s]|$)/i.test(value));
+        if (alertInfoMatch) {
+            return true;
+        }
+
+        const answerModeMatch = request
+            .getHeaders("Answer-Mode")
+            .some((value) => /^\s*auto(?:\s*;|\s*$)/i.test(value));
+        return answerModeMatch;
     }
 
     private handleIceGatheringStateChangeEvent(e: any) {

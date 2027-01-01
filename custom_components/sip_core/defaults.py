@@ -38,6 +38,10 @@ sip_config = {
     ],
     "sip_video": False,
     "auto_answer": False,
+    # When True, automatically answer incoming calls carrying standard intercom
+    # SIP headers (Call-Info: ...;answer-after=0, Alert-Info auto-answer/intercom,
+    # or RFC 5373 Answer-Mode: Auto). Can also be set per user under `overrides`.
+    "auto_answer_headers": False,
     "popup_config": {
         "auto_open": True,
         "large": False,
