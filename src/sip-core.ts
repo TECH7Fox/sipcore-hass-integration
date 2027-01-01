@@ -32,6 +32,8 @@ export interface User {
     display_name: string;
     extension: string;
     password: string;
+    /** Optional per-user override for global `auto_answer` */
+    auto_answer?: boolean;
 }
 
 export interface ICEConfig extends RTCConfiguration {
@@ -686,9 +688,34 @@ export class SIPCore {
     }
 
     private shouldAutoAnswer(request?: RTCSessionEvent["request"]): boolean {
-        if (this.config.auto_answer) {
+        const remoteExtension = this.remoteExtension;
+        const extensions = (
+            this.config.popup_config as { extensions?: Record<string, { auto_answer?: boolean | null }> } | null
+        )?.extensions;
+        let extensionAutoAnswer: boolean | undefined;
+        if (remoteExtension && extensions && Object.prototype.hasOwnProperty.call(extensions, remoteExtension)) {
+            const configured = extensions[remoteExtension]?.auto_answer;
+            if (typeof configured === "boolean") {
+                extensionAutoAnswer = configured;
+            }
+        }
+
+        if (extensionAutoAnswer === true) {
             return true;
         }
+        if (this.hasAutoAnswerHeader(request)) {
+            return true;
+        }
+        if (extensionAutoAnswer === false) {
+            return false;
+        }
+        if (typeof this.user?.auto_answer === "boolean") {
+            return this.user.auto_answer;
+        }
+        return Boolean(this.config.auto_answer);
+    }
+
+    private hasAutoAnswerHeader(request?: RTCSessionEvent["request"]): boolean {
         if (!this.config.auto_answer_headers || !request) {
             return false;
         }

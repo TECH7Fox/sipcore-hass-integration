@@ -37,6 +37,9 @@ sip_config = {
         }
     ],
     "sip_video": False,
+    # Global auto-answer default. Can also be overridden per user (via
+    # `users[].auto_answer` or `users[].overrides.auto_answer`) or per calling
+    # extension under `popup_config.extensions.<ext>.auto_answer`.
     "auto_answer": False,
     # When True, automatically answer incoming calls carrying standard intercom
     # SIP headers (Call-Info: ...;answer-after=0, Alert-Info auto-answer/intercom,

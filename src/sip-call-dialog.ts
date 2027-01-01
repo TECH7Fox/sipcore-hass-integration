@@ -19,6 +19,8 @@ interface Extension {
     go2rtc_hide_controls?: boolean | null;
     /** Mute the go2rtc player, as call audio already comes via SIP. Default: false. Needs a same-origin player (go2rtc_ingress). */
     go2rtc_muted?: boolean | null;
+    /** Override global auto_answer for incoming calls from this extension. */
+    auto_answer?: boolean | null;
 }
 
 enum ButtonType {
