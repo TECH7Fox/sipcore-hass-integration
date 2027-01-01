@@ -1,0 +1,14 @@
+{
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "sip_config": "SIP Core konfigurazioa"
+        },
+        "data_description": {
+          "sip_config": "SIP Core-en konfigurazio-objektu osoa, ICE ezarpenak, dei-tonuen URLak, erabiltzaile-kredentzialak eta laster-leihoaren aukerak barne. Xehetasun gehiagorako, ikusi dokumentazioa."
+        }
+      }
+    }
+  }
+}
