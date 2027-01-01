@@ -1,0 +1,14 @@
+{
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "sip_config": "Configuración de SIP Core"
+        },
+        "data_description": {
+          "sip_config": "Objeto de configuración completo de SIP Core, que incluye los ajustes de ICE, las URL de los tonos de llamada, las credenciales de usuario y las opciones de la ventana emergente. Consulta la documentación para obtener más información."
+        }
+      }
+    }
+  }
+}
